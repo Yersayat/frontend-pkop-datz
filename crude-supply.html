@@ -1,0 +1,248 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="utf-8" />
+    <title>Вставка из Excel → JSON отчёт</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <style>
+        :root {
+            --b:#d0d7de;
+            --bg:#f3f4f6;
+            --panel-bg:#fff;
+            --muted:#6b7280;
+            --err:#d92d20;
+            --ok:#067647;
+            --warn:#b26b00;
+            --bar:#3b82f6;
+        }
+        body { font-family: system-ui, -apple-system, Segoe UI, Roboto, Arial; margin:0; padding:20px; background:var(--bg);}
+        .container { max-width:1000px; margin:0 auto; }
+        h1 { font-size:20px; margin:0 0 16px; font-weight:600; }
+        .card { background:var(--panel-bg); border:1px solid var(--b); border-radius:10px; padding:16px; margin-bottom:16px; box-shadow:0 1px 2px rgba(0,0,0,0.05);}
+        .row { display:flex; gap:12px; align-items:center; flex-wrap:wrap; }
+        .col { display:flex; flex-direction:column; gap:6px; flex:1; min-width:200px; }
+        label { font-size:13px; color:var(--muted); }
+        input[type="text"], input[type="date"] { border:1px solid var(--b); border-radius:6px; padding:8px 10px; font-size:14px; background:#fff;}
+        button { padding:8px 14px; border:1px solid var(--b); background:#fff; border-radius:6px; cursor:pointer; font-size:14px;}
+        button:hover { background:#f9fafb; }
+        button:disabled { opacity:.6; cursor:not-allowed; }
+        .note { color:var(--muted); font-size:13px; margin-top:6px;}
+        table { border-collapse:collapse; font-size:14px; min-width:900px; }
+        th,td { border:1px solid var(--b); padding:6px; vertical-align:top; }
+        th { background:#f9fafb; text-align:left; position:sticky; top:0; font-weight:500;}
+        input.cell { width:100%; box-sizing:border-box; border:1px solid #e5e7eb; padding:6px 8px; border-radius:4px; font-size:14px;}
+        .msg { margin:10px 0; font-size:14px; }
+        .ok { color:var(--ok);} .err { color:var(--err);} .warn { color:var(--warn);}
+        .table-scroller { overflow-x:auto; -webkit-overflow-scrolling:touch;}
+        .modal-backdrop{ position:fixed; inset:0; background:rgba(0,0,0,.25); display:none; align-items:center; justify-content:center; z-index:100;}
+        .modal{ background:#fff; border:1px solid var(--b); border-radius:10px; padding:16px; width:min(800px,92vw); box-shadow:0 4px 8px rgba(0,0,0,.1);}
+        .modal textarea{ width:100%; height:220px; border:1px solid var(--b); border-radius:6px; padding:8px; font-family:ui-monospace,monospace; font-size:13px; box-sizing:border-box;}
+        .progress{ height:8px; background:#eef2ff; border-radius:999px; overflow:hidden; border:1px solid var(--b);}
+        .progress>.bar{ height:100%; width:0%; background:var(--bar); transition:width .3s ease;}
+        .indeterminate{ position:relative; overflow:hidden;}
+        .indeterminate .bar{ position:absolute; width:30%; left:-30%; animation:indet 1.2s infinite;}
+        @keyframes indet{0%{left:-30%;}50%{left:50%;}100%{left:110%;}}
+        pre.response{ border:1px dashed var(--b); border-radius:8px; padding:8px; font-size:12px; background:#fcfcfc; overflow:auto; max-height:260px; white-space:pre;}
+        .hidden { display:none !important; }
+    </style>
+</head>
+<body>
+<div class="container">
+    <h1>Вставка из Excel → редактируемая таблица → отправка</h1>
+    <div id="messages" class="msg"></div>
+    <!-- Метаданные -->
+    <div class="card">
+        <div class="row">
+            <div class="col">
+                <label for="plantId">plant_id</label>
+                <input id="plantId" type="text" placeholder="например, ANPZ" />
+            </div>
+            <div class="col">
+                <label for="reportDate">report_date</label>
+                <input id="reportDate" type="date" />
+            </div>
+        </div>
+    </div>
+
+    <!-- Действия -->
+    <div class="card">
+        <div class="row">
+            <button id="btnPaste">Вставить</button>
+            <button id="btnClear">Очистить</button>
+        </div>
+        <div class="note">Скопируйте диапазон ячеек в Excel (без заголовков), затем вставьте в модальное окно.</div>
+    </div>
+
+    <!-- Таблица -->
+    <div class="card">
+        <div class="table-scroller">
+            <div id="tableWrap"></div>
+        </div>
+        <div class="row" style="margin-top:12px; justify-content:flex-end;">
+            <button id="btnSend">Отправить</button>
+        </div>
+    </div>
+
+    <!-- Прогресс/результат -->
+    <div class="card">
+        <div id="progressWrap" class="hidden">
+            <div class="note" id="progressText">Отправка...</div>
+            <div class="progress indeterminate" style="margin-top:8px;">
+                <div class="bar"></div>
+            </div>
+        </div>
+        <div id="resultMsg" class="msg"></div>
+        <pre id="resultJson" class="response hidden"></pre>
+    </div>
+</div>
+
+<!-- Модалка -->
+<div id="backdrop" class="modal-backdrop">
+    <div class="modal">
+        <div class="row" style="justify-content:space-between; margin-bottom:8px;">
+            <strong>Вставка данных из Excel</strong>
+            <button id="btnClose">Закрыть</button>
+        </div>
+        <textarea id="pasteArea" placeholder="Вставьте значения (TSV)"></textarea>
+        <div class="row" style="margin-top:10px; justify-content:flex-end;">
+            <button id="btnApply">Применить</button>
+        </div>
+    </div>
+</div>
+
+<script>
+  const EXPECTED_COLUMNS = [
+    "producer_name","supplier_name",
+    "supply_plan_month","supply_plan_to_date",
+    "supply_actual_daily","supply_actual_to_date",
+    "confirmed_crude_volume","mne_approved_schedule",
+    "plan_primary","plan_additional","plan_total","note"
+  ];
+
+  const FIELD_TYPES = {
+    producer_name:"string", supplier_name:"string", note:"string",
+    supply_plan_month:"number", supply_plan_to_date:"number",
+    supply_actual_daily:"number", supply_actual_to_date:"number",
+    confirmed_crude_volume:"number", mne_approved_schedule:"number",
+    plan_primary:"number", plan_additional:"number", plan_total:"number"
+  };
+
+  const POST_URL="http://localhost:8080/api/v1/crude-supply/daily?date=2025-08-28&plant_id=ANPZ";
+
+  const tableWrap=document.getElementById('tableWrap');
+  const messages=document.getElementById('messages');
+  const btnPaste=document.getElementById('btnPaste');
+  const btnClear=document.getElementById('btnClear');
+  const btnSend=document.getElementById('btnSend');
+  const plantIdEl=document.getElementById('plantId');
+  const reportDateEl=document.getElementById('reportDate');
+
+  const backdrop=document.getElementById('backdrop');
+  const pasteArea=document.getElementById('pasteArea');
+  const btnApply=document.getElementById('btnApply');
+  const btnClose=document.getElementById('btnClose');
+
+  const progressWrap=document.getElementById('progressWrap');
+  const progressText=document.getElementById('progressText');
+  const resultMsg=document.getElementById('resultMsg');
+  const resultJson=document.getElementById('resultJson');
+
+  reportDateEl.value=new Date().toISOString().slice(0,10);
+
+  function buildEmptyTable(){
+    const table=document.createElement('table');
+    const thead=document.createElement('thead');
+    const trh=document.createElement('tr');
+    EXPECTED_COLUMNS.forEach(h=>{
+      const th=document.createElement('th'); th.textContent=h; trh.appendChild(th);
+    });
+    thead.appendChild(trh);
+    table.appendChild(thead);
+    const tbody=document.createElement('tbody');
+    table.appendChild(tbody);
+    tableWrap.innerHTML=''; tableWrap.appendChild(table);
+  }
+
+  buildEmptyTable(); // рисуем сразу пустую таблицу
+
+  function showMsg(t,type='ok'){ messages.className=`msg ${type}`; messages.textContent=t; }
+  function hide(el){ el.classList.add('hidden'); }
+  function show(el){ el.classList.remove('hidden'); }
+
+  function parseTSV(text){ return text.replace(/\r\n/g,'\n').replace(/\r/g,'\n').split('\n').filter(l=>l.trim()).map(l=>l.split('\t')); }
+
+  function normalizeRow(vals){ const need=EXPECTED_COLUMNS.length; const out=vals.slice(0,need); while(out.length<need) out.push(''); return out; }
+
+  function addRows(rows){
+    const tbody=tableWrap.querySelector('tbody');
+    rows.forEach(vs=>{
+      const tr=document.createElement('tr');
+      normalizeRow(vs).forEach(v=>{
+        const td=document.createElement('td');
+        const inp=document.createElement('input'); inp.className='cell'; inp.value=v??''; td.appendChild(inp); tr.appendChild(td);
+      });
+      tbody.appendChild(tr);
+    });
+    showMsg(`Добавлено строк: ${rows.length}.`,'ok');
+  }
+
+  function coerceValue(key,raw){
+    const type=FIELD_TYPES[key]||'string';
+    if(type==='number'){
+      if(raw===undefined||raw===null||String(raw).trim()==='') return 0;
+      const n=parseFloat(String(raw).replace(/\s/g,'').replace(',','.'));
+      return Number.isFinite(n)?n:0;
+    }
+    return (raw??'').toString();
+  }
+
+  function collectRows(){
+    const trs=tableWrap.querySelectorAll('tbody tr'); const out=[];
+    trs.forEach(tr=>{
+      const ins=tr.querySelectorAll('input.cell'); const obj={};
+      EXPECTED_COLUMNS.forEach((k,i)=>{ obj[k]=coerceValue(k,ins[i]?ins[i].value:''); });
+      out.push(obj);
+    });
+    return out;
+  }
+
+  function buildPayload(){
+    const pid=plantIdEl.value.trim();
+    const date=reportDateEl.value.trim();
+    if(!pid){ showMsg('Укажите plant_id.','err'); return null; }
+    if(!/^\d{4}-\d{2}-\d{2}$/.test(date)){ showMsg('Дата в формате YYYY-MM-DD.','err'); return null; }
+    const rows=collectRows(); if(!rows||!rows.length){ showMsg('Нет данных.','err'); return null; }
+    return { plant_id:pid, report_date:date, rows };
+  }
+
+  async function postJSON(url,payload){
+    const res=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+    const text=await res.text();
+    try{return{ok:res.ok,status:res.status,data:JSON.parse(text)}}catch{return{ok:res.ok,status:res.status,data:text}}
+  }
+
+  function startProgress(){ show(progressWrap); progressText.textContent='Отправка...'; resultMsg.textContent=''; hide(resultJson); btnSend.disabled=true; }
+  function stopProgress(){ hide(progressWrap); btnSend.disabled=false; }
+
+  btnPaste.onclick=()=>{ backdrop.style.display='flex'; pasteArea.value=''; pasteArea.dataset.mode='replace'; };
+  btnClose.onclick=()=>{ backdrop.style.display='none'; };
+  backdrop.onclick=(e)=>{ if(e.target===backdrop) backdrop.style.display='none'; };
+  btnApply.onclick=()=>{ const rows=parseTSV(pasteArea.value); if(!rows.length)return; addRows(rows); backdrop.style.display='none'; };
+  btnClear.onclick=()=>{ buildEmptyTable(); showMsg('Таблица очищена.','ok'); };
+
+  btnSend.onclick=async ()=>{
+    const payload=buildPayload(); if(!payload)return;
+    startProgress();
+    try{
+      const res=await postJSON(POST_URL,payload);
+      const pretty=typeof res.data==='string'?res.data:JSON.stringify(res.data,null,2);
+      resultJson.textContent=pretty; show(resultJson);
+      if(res.ok){ resultMsg.className='msg ok'; resultMsg.textContent=`Успех (${res.status}). Данные приняты.`; }
+      else{ resultMsg.className='msg err'; resultMsg.textContent=`Ошибка (${res.status}). Проверьте детали ниже.`; }
+    }catch(err){
+      resultMsg.className='msg err'; resultMsg.textContent=`Сбой сети или CORS: ${err?.message||err}`; hide(resultJson);
+    }finally{ stopProgress(); }
+  };
+</script>
+</body>
+</html>
